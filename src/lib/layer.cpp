@@ -24,10 +24,10 @@
 #include "crs.h"
 #include "utils.h"
 #include "exceptions.h"
+#include "memory_provider/memory_provider_utils.h"
 #include "style/style.h"
 #include <qgsvectorlayer.h>
 #include <qgsrasterlayer.h>
-#include <qgsmemoryproviderutils.h>
 #include <qgssinglesymbolrenderer.h>
 #include <qgssymbol.h>
 #include <QByteArray>
@@ -81,12 +81,8 @@ HeadlessRender::Layer HeadlessRender::Layer::fromData(
   for ( const QPair<QString, HeadlessRender::LayerAttributeType> &attrType : attributeTypes )
     fields.append( QgsField( attrType.first, layerAttributeTypetoQVariantType( attrType.second ) ) );
 
-  auto application = retainApplication();
-  auto qgsLayer = ownQgisResource(
-    QgsMemoryProviderUtils::
-      createMemoryLayer( "layername", fields, layerGeometryTypeToQgsWkbType( geometryType ), *crs.qgsCoordinateReferenceSystem() ),
-    std::move( application )
-  );
+  auto qgsLayer = MemoryProviderUtils::
+    createMemoryLayer( "layername", fields, layerGeometryTypeToQgsWkbType( geometryType ), *crs.qgsCoordinateReferenceSystem() );
   disableVectorSimplify( qgsLayer );
 
   for ( const auto &data : featureDataList )
