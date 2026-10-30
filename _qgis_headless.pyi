@@ -11,6 +11,7 @@ __all__ = [
     "Image",
     "InvalidCRSError",
     "InvalidLayerSource",
+    "LT_POINT_CLOUD",
     "LT_RASTER",
     "LT_UNKNOWN",
     "LT_VECTOR",
@@ -29,6 +30,7 @@ __all__ = [
     "StyleFormat",
     "StyleTypeMismatch",
     "StyleValidationError",
+    "UnknownLayerType",
     "WARNING",
     "deinit",
     "get_qgis_version",
@@ -207,6 +209,8 @@ class Layer:
     def from_gdal(uri: typing.Any) -> Layer: ...
     @staticmethod
     def from_ogr(uri: typing.Any) -> Layer: ...
+    @staticmethod
+    def from_pdal(uri: typing.Any) -> Layer: ...
 
 class LayerType:
     """
@@ -216,9 +220,12 @@ class LayerType:
 
       LT_RASTER
 
+      LT_POINT_CLOUD
+
       LT_UNKNOWN
     """
 
+    LT_POINT_CLOUD: typing.ClassVar[LayerType]
     LT_RASTER: typing.ClassVar[LayerType]
     LT_UNKNOWN: typing.ClassVar[LayerType]
     LT_VECTOR: typing.ClassVar[LayerType]
@@ -409,6 +416,9 @@ class StyleTypeMismatch(StyleValidationError):
 class StyleValidationError(QgisHeadlessError):
     pass
 
+class UnknownLayerType(QgisHeadlessError):
+    pass
+
 def deinit() -> None:
     """
     Library deinitialization
@@ -452,6 +462,7 @@ def set_svg_paths(paths: collections.abc.Sequence[str]) -> None:
 CRITICAL: LogLevel
 DEBUG: LogLevel
 INFO: LogLevel
+LT_POINT_CLOUD: LayerType
 LT_RASTER: LayerType
 LT_UNKNOWN: LayerType
 LT_VECTOR: LayerType
