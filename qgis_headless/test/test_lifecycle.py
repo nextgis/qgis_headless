@@ -55,7 +55,18 @@ def test_deinit(cleanup, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "resource", ["vector", "memory", "raster", "style", "request", "project", "crs"]
+    "resource",
+    [
+        "vector",
+        "memory",
+        "raster",
+        "style",
+        "vector_schema_style",
+        "raster_schema_style",
+        "request",
+        "project",
+        "crs",
+    ],
 )
 @pytest.mark.parametrize("release", ["gc", "traceback", "interpreter"])
 def test_resources_outlive_deinit(resource, release, tmp_path):
@@ -100,6 +111,12 @@ def test_resources_outlive_deinit(resource, release, tmp_path):
                         return qh.Project.from_file(data / "projects/magadan/project.qgz")
                     if kind == "crs":
                         return qh.CRS.from_epsg(3857)
+                    if kind == "vector_schema_style":
+                        schema = qh.LayerSchema.vector(qh.CRS.from_epsg(3857), qh.Layer.GT_POINT, ())
+                        return qh.Style.from_file(data / "zero/label/variables.qml", layer_schema=schema)
+                    if kind == "raster_schema_style":
+                        schema = qh.LayerSchema.raster(qh.CRS.from_epsg(3857), ["Byte"], 64, 64)
+                        return qh.Style.from_file(data / "raster/rounds.qml", layer_schema=schema)
                     layer = qh.Layer.from_ogr(data / "zero/data.geojson")
                     style = qh.Style.from_file(data / "zero/label/variables.qml")
                     image = render_vector(layer, style, EXTENT_ONE)
@@ -124,6 +141,13 @@ def test_resources_outlive_deinit(resource, release, tmp_path):
                     retained.append(retained)
                 qh.deinit()
                 qh.deinit()
+                if os.environ["RESOURCE"].endswith("_schema_style"):
+                    try:
+                        qh.init([])
+                    except RuntimeError as error:
+                        assert "still has live resources" in str(error), error
+                    else:
+                        raise AssertionError("Cached style layer did not keep QGIS alive")
                 print("Deinit completed", flush=True)
                 if os.environ["RELEASE"] != "interpreter":
                     del retained
