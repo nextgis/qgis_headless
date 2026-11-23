@@ -327,16 +327,17 @@ HeadlessRender::ImagePtr HeadlessRender::MapRequest::
   QImage img( width, height, QImage::Format_ARGB32_Premultiplied );
   img.fill( Qt::transparent );
 
-  QPainter painter( &img );
-
   prepareForRendering( { width, height }, QgsRectangle( minx, miny, maxx, maxy ) );
 
   applyRenderSymbols( symbols.empty() ? mDefaultRenderSymbols : symbols );
 
-  QgsMapRendererCustomPainterJob job( *mSettings, &painter );
-  job.renderSynchronously();
+  {
+    QPainter painter( &img );
+    QgsMapRendererCustomPainterJob job( *mSettings, &painter );
+    job.renderSynchronously();
+  }
 
-  return std::make_shared<HeadlessRender::Image>( img );
+  return std::make_shared<HeadlessRender::Image>( std::move( img ) );
 }
 
 HeadlessRender::ImagePtr HeadlessRender::MapRequest::renderLegend( const Size &size /* = Size() */ )
