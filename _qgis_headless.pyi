@@ -49,7 +49,8 @@ class CRS:
 
 class Image:
     def size(self) -> tuple[int, int]: ...
-    def to_bytes(self) -> memoryview: ...
+    def to_bytes(self) -> memoryview:
+        """Return a read-only zero-copy view retaining this image's storage."""
 
 class InvalidCRSError(QgisHeadlessError):
     pass
@@ -326,7 +327,8 @@ class QgisHeadlessError(Exception):
 class RawData:
     def __init__(self) -> None: ...
     def size(self) -> int: ...
-    def to_bytes(self) -> memoryview: ...
+    def to_bytes(self) -> memoryview:
+        """Return a read-only zero-copy view retaining this object's storage."""
 
 class LayerSchema:
     @staticmethod
