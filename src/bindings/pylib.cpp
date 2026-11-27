@@ -38,6 +38,17 @@
 
 namespace py = pybind11;
 
+namespace
+{
+  template<typename T> py::buffer_info readOnlyByteBuffer( const T &exporter )
+  {
+    return py::buffer_info(
+      const_cast<uchar *>( exporter.data() ), 1, "B", 1,
+      { static_cast<py::ssize_t>( exporter.size() ) }, { 1 }, true
+    );
+  }
+} //namespace
+
 PYBIND11_MODULE( _qgis_headless, m )
 {
   py::enum_<HeadlessRender::LogLevel>( m, "LogLevel" )
@@ -225,11 +236,10 @@ PYBIND11_MODULE( _qgis_headless, m )
       py::arg( "features" )
     );
 
-  py::class_<HeadlessRender::Image, std::shared_ptr<HeadlessRender::Image>>( m, "Image" )
+  py::class_<HeadlessRender::Image, std::shared_ptr<HeadlessRender::Image>>( m, "Image", py::buffer_protocol() )
+    .def_buffer( readOnlyByteBuffer<HeadlessRender::Image> )
     .def( "size", &HeadlessRender::Image::sizeWidthHeight )
-    .def( "to_bytes", []( std::shared_ptr<HeadlessRender::Image> img ) {
-      return py::memoryview::from_memory( img->data(), img->size() );
-    } );
+    .def( "to_bytes", []( py::object image ) { return py::memoryview( image ); } );
 
   py::enum_<HeadlessRender::StyleFormat>( m, "StyleFormat" )
     .value( "QML", HeadlessRender::StyleFormat::QML )
@@ -342,12 +352,13 @@ PYBIND11_MODULE( _qgis_headless, m )
     .def( "parent", &HeadlessRender::LegendSymbol::parent )
     .def( "raster_band", &HeadlessRender::LegendSymbol::rasterBand );
 
-  py::class_<HeadlessRender::RawData, std::shared_ptr<HeadlessRender::RawData>>( m, "RawData" )
+  py::class_<
+    HeadlessRender::RawData,
+    std::shared_ptr<HeadlessRender::RawData>>( m, "RawData", py::buffer_protocol() )
+    .def_buffer( readOnlyByteBuffer<HeadlessRender::RawData> )
     .def( py::init<>() )
     .def( "size", &HeadlessRender::RawData::size )
-    .def( "to_bytes", []( std::shared_ptr<HeadlessRender::RawData> bytes ) {
-      return py::memoryview::from_memory( bytes->data(), bytes->size() );
-    } );
+    .def( "to_bytes", []( py::object data ) { return py::memoryview( data ); } );
 
   py::class_<HeadlessRender::Project>( m, "Project" )
     .def( py::init<>() )
