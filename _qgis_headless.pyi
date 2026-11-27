@@ -200,8 +200,19 @@ class Layer:
 
     @staticmethod
     def from_data(
-        geometry_type: Layer.GeometryType, crs: CRS, attribute_types: tuple, features: tuple
-    ) -> Layer: ...
+        geometry_type: Layer.GeometryType,
+        crs: CRS,
+        attribute_types: tuple,
+        features: collections.abc.Iterable[tuple],
+    ) -> Layer:
+        """Consume feature records incrementally into a QGIS memory layer.
+
+        Date/time fields accept legacy component tuples or Python calendar
+        objects. Native time/datetime objects must be timezone-naive and have
+        millisecond precision. JSON fields accept JSON text or dictionaries
+        with string keys, signed 64-bit integers, floats, strings, booleans,
+        nulls, nested dictionaries and lists (at most 64 nesting levels).
+        """
     @staticmethod
     def from_gdal(uri: typing.Any) -> Layer: ...
     @staticmethod
