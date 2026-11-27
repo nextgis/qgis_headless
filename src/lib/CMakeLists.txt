@@ -38,6 +38,7 @@ set(LIB_SOURCES
 set(LIB_PRIVATE_HEADERS
   ${CMAKE_CURRENT_SOURCE_DIR}/application_lifetime.h
   ${CMAKE_CURRENT_SOURCE_DIR}/utils.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/layer_feature_p.h
   ${CMAKE_CURRENT_SOURCE_DIR}/style/field_dependency_resolver.h
   ${CMAKE_CURRENT_SOURCE_DIR}/style/schema_raster_provider.h
 )
