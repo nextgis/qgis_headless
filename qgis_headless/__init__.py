@@ -1,1 +1,1 @@
-from _qgis_headless import *  # noqa: F403
+from ._qgis_headless import *  # noqa: F403

@@ -4,20 +4,20 @@ Headless rendering library using QGIS
 
 ## Installation to Virtualenv
 
-1. Install dependecies:
+1. Install dependencies:
 
    * `QGIS` >= 3.44
    * `libqgis-dev`
    * `qt5-image-formats-plugins` (usually installed via dependencies)
    * `build-essential`
-   * `cmake`
+   * `cmake` >= 3.19
 
 2. Create virtualenv, activate it and install the package there:
 
     ``` shell
     $ python3 -m venv env
     $ source env/bin/activate
-    $ pip install --editable ./[dev,tests]
+    $ pip install --editable '.[tests]'
     ```
 
 3. Run the tests:
@@ -36,6 +36,23 @@ $ docker run --rm qgis_headless:resolute ./pytest-runner
 ```
 
 ## Developer Notes
+
+### Installing with CMake
+
+Install nanobind in the Python environment used for the build:
+
+```shell
+$ python -m pip install 'nanobind>=3.1,<4'
+$ cmake -S . -B build -DPython_EXECUTABLE="$(command -v python)"
+$ cmake --build build --parallel
+$ cmake --install build --prefix /path/to/install
+```
+
+The `qgis_headless` package contains both the native extension and its
+generated `_qgis_headless.pyi` stub. CMake installs it under Python's relative
+site-packages directory within the chosen prefix. Set `-DPYTHON_SITE_PACKAGES`
+at configure time to override that directory. When using a separate prefix,
+add the installed site-packages directory to `PYTHONPATH`.
 
 ### Process shutdown
 

@@ -18,10 +18,14 @@
 *   along with this program.  If not, see <http://www.gnu.org/licenses/>.
 ******************************************************************************/
 
-#include <pybind11/pybind11.h>
-#include <pybind11/stl.h>
-#include <pybind11/functional.h>
-#include <pybind11/numpy.h>
+#include <nanobind/nanobind.h>
+#include <nanobind/stl/function.h>
+#include <nanobind/stl/optional.h>
+#include <nanobind/stl/pair.h>
+#include <nanobind/stl/set.h>
+#include <nanobind/stl/shared_ptr.h>
+#include <nanobind/stl/tuple.h>
+#include <nanobind/stl/vector.h>
 
 #include <lib.h>
 #include <exceptions.h>
@@ -31,40 +35,131 @@
 #include <QJsonObject>
 #include <QJsonArray>
 
-// Undefining Qt macro slots for preventing collision with pybind11 declarations:
-#ifdef slots
-#undef slots
-#endif
+namespace nb = nanobind;
 
-namespace py = pybind11;
-
-PYBIND11_MODULE( _qgis_headless, m )
+// Preserve the existing std::string inputs, including binary WKB and UTF-8
+// text supplied as bytes or bytearray. Nanobind's default accepts only str.
+namespace nanobind::detail
 {
-  py::enum_<HeadlessRender::LogLevel>( m, "LogLevel" )
+  template<> struct type_caster<std::string>
+  {
+      NB_TYPE_CASTER( std::string, io_name( "str | bytes | bytearray", "str" ) )
+
+      bool from_python( handle source, uint32_t, cleanup_list * ) noexcept
+      {
+        Py_ssize_t size;
+        const char *data;
+        if ( PyBytes_Check( source.ptr() ) )
+        {
+          size = PyBytes_GET_SIZE( source.ptr() );
+          data = PyBytes_AS_STRING( source.ptr() );
+        }
+        else if ( PyByteArray_Check( source.ptr() ) )
+        {
+          size = PyByteArray_GET_SIZE( source.ptr() );
+          data = PyByteArray_AS_STRING( source.ptr() );
+        }
+        else if ( PyUnicode_Check( source.ptr() ) )
+        {
+          data = PyUnicode_AsUTF8AndSize( source.ptr(), &size );
+          if ( !data )
+          {
+            PyErr_Clear();
+            return false;
+          }
+        }
+        else
+        {
+          return false;
+        }
+
+        value.assign( data, size );
+        return true;
+      }
+
+      static handle from_cpp( const std::string &value, rv_policy, cleanup_list * ) noexcept
+      {
+        return PyUnicode_FromStringAndSize( value.data(), value.size() );
+      }
+  };
+} //namespace nanobind::detail
+
+namespace
+{
+  template<typename Enum> nb::enum_<Enum> scopedEnum( nb::handle scope, const char *name )
+  {
+    // Keep int(e) and operator.index(e) without making distinct enums or
+    // integers compare equal to each other as they would with IntEnum.
+    auto value = []( Enum e ) { return static_cast<std::underlying_type_t<Enum>>( e ); };
+    nb::enum_<Enum> result( scope, name );
+    result.def( "__int__", value ).def( "__index__", value );
+    return result;
+  }
+
+  template<typename T> int getReadOnlyBuffer( PyObject *self, Py_buffer *view, int flags )
+  {
+    if ( !nb::inst_ready( self ) )
+    {
+      PyErr_SetString( PyExc_BufferError, "The buffer owner has not been initialized" );
+      return -1;
+    }
+
+    const auto *owner = nb::inst_ptr<T>( self );
+    const auto size = owner->size();
+    if ( size > PY_SSIZE_T_MAX )
+    {
+      PyErr_SetString( PyExc_OverflowError, "Buffer size exceeds Py_ssize_t" );
+      return -1;
+    }
+    const void *data = size == 0 ? static_cast<const void *>( "" ) : owner->data();
+    return PyBuffer_FillInfo( view, self, const_cast<void *>( data ), static_cast<Py_ssize_t>( size ), 1, flags );
+  }
+
+  template<typename T> const PyType_Slot readOnlyBufferSlots[]
+    = { { Py_bf_getbuffer, reinterpret_cast<void *>( getReadOnlyBuffer<T> ) }, { 0, nullptr } };
+
+  template<typename T> nb::memoryview toBytes( nb::pointer_and_handle<T> owner )
+  {
+    // The buffer protocol retains the exporter for the lifetime of all views,
+    // including slices that outlive the original memoryview.
+    return nb::memoryview( owner.h );
+  }
+
+  // The resolver receives str from C++; its return value uses the input caster.
+  using SvgResolver = std::optional<nb::typed<nb::callable, std::string( nb::str )>>;
+
+  HeadlessRender::SvgResolverCallback svgCallback( const SvgResolver &resolver )
+  {
+    return resolver ? nb::cast<HeadlessRender::SvgResolverCallback>( *resolver ) : nullptr;
+  }
+} // namespace
+
+NB_MODULE( _qgis_headless, m )
+{
+  scopedEnum<HeadlessRender::LogLevel>( m, "LogLevel" )
     .value( "DEBUG", HeadlessRender::LogLevel::Debug )
     .value( "INFO", HeadlessRender::LogLevel::Info )
     .value( "WARNING", HeadlessRender::LogLevel::Warning )
     .value( "CRITICAL", HeadlessRender::LogLevel::Critical )
     .export_values();
 
-  auto qgisHeadlessErrorHandle
-    = py::register_exception<HeadlessRender::QgisHeadlessError>( m, "QgisHeadlessError" );
-  auto styleValidationErrorHandle = py::register_exception<
-    HeadlessRender::StyleValidationError>( m, "StyleValidationError", qgisHeadlessErrorHandle );
-  py::register_exception<
-    HeadlessRender::StyleTypeMismatch>( m, "StyleTypeMismatch", styleValidationErrorHandle );
-  py::register_exception<
-    HeadlessRender::InvalidLayerSource>( m, "InvalidLayerSource", qgisHeadlessErrorHandle );
-  py::register_exception<HeadlessRender::InvalidCRSError>( m, "InvalidCRSError", qgisHeadlessErrorHandle );
+  // Translators are tried in reverse registration order, so register base
+  // exceptions before their derived exceptions.
+  nb::exception<HeadlessRender::QgisHeadlessError> qgisHeadlessError( m, "QgisHeadlessError" );
+  nb::exception<HeadlessRender::StyleValidationError>
+    styleValidationError( m, "StyleValidationError", qgisHeadlessError );
+  nb::exception<HeadlessRender::StyleTypeMismatch>( m, "StyleTypeMismatch", styleValidationError );
+  nb::exception<HeadlessRender::InvalidLayerSource>( m, "InvalidLayerSource", qgisHeadlessError );
+  nb::exception<HeadlessRender::InvalidCRSError>( m, "InvalidCRSError", qgisHeadlessError );
 
-  py::class_<HeadlessRender::CRS>( m, "CRS" )
-    .def( py::init<>() )
-    .def_static( "from_epsg", &HeadlessRender::CRS::fromEPSG, py::arg( "epsg" ) )
-    .def_static( "from_wkt", &HeadlessRender::CRS::fromWkt, py::arg( "wkt" ) );
+  nb::class_<HeadlessRender::CRS>( m, "CRS" )
+    .def( nb::init<>() )
+    .def_static( "from_epsg", &HeadlessRender::CRS::fromEPSG, nb::arg( "epsg" ) )
+    .def_static( "from_wkt", &HeadlessRender::CRS::fromWkt, nb::arg( "wkt" ) );
 
-  py::class_<HeadlessRender::Layer> layer( m, "Layer" );
+  nb::class_<HeadlessRender::Layer> layer( m, "Layer" );
 
-  py::enum_<HeadlessRender::LayerGeometryType>( layer, "GeometryType" )
+  scopedEnum<HeadlessRender::LayerGeometryType>( layer, "GeometryType" )
     .value( "GT_POINT", HeadlessRender::LayerGeometryType::Point )
     .value( "GT_LINESTRING", HeadlessRender::LayerGeometryType::LineString )
     .value( "GT_POLYGON", HeadlessRender::LayerGeometryType::Polygon )
@@ -81,7 +176,7 @@ PYBIND11_MODULE( _qgis_headless, m )
     .value( "GT_UNKNOWN", HeadlessRender::LayerGeometryType::Unknown )
     .export_values();
 
-  py::enum_<HeadlessRender::LayerAttributeType>( layer, "AttributeType" )
+  scopedEnum<HeadlessRender::LayerAttributeType>( layer, "AttributeType" )
     .value( "FT_INTEGER", HeadlessRender::LayerAttributeType::Integer )
     .value( "FT_REAL", HeadlessRender::LayerAttributeType::Real )
     .value( "FT_STRING", HeadlessRender::LayerAttributeType::String )
@@ -93,7 +188,7 @@ PYBIND11_MODULE( _qgis_headless, m )
     .value( "FT_JSON", HeadlessRender::LayerAttributeType::JSON )
     .export_values();
 
-  py::enum_<HeadlessRender::DataType>( m, "LayerType" )
+  scopedEnum<HeadlessRender::DataType>( m, "LayerType" )
     .value( "LT_VECTOR", HeadlessRender::DataType::Vector )
     .value( "LT_RASTER", HeadlessRender::DataType::Raster )
     .value( "LT_UNKNOWN", HeadlessRender::DataType::Unknown )
@@ -102,25 +197,29 @@ PYBIND11_MODULE( _qgis_headless, m )
   layer
     .def_static(
       "from_ogr",
-      []( const py::object &uri ) { return HeadlessRender::Layer::fromOgr( py::str( uri ) ); },
-      py::arg( "uri" )
+      []( nb::handle uri ) {
+        return HeadlessRender::Layer::fromOgr( nb::cast<std::string>( nb::str( uri ) ) );
+      },
+      nb::arg( "uri" ).none()
     )
     .def_static(
       "from_gdal",
-      []( const py::object &uri ) { return HeadlessRender::Layer::fromGdal( py::str( uri ) ); },
-      py::arg( "uri" )
+      []( nb::handle uri ) {
+        return HeadlessRender::Layer::fromGdal( nb::cast<std::string>( nb::str( uri ) ) );
+      },
+      nb::arg( "uri" ).none()
     )
     .def_static(
       "from_data",
-      []( HeadlessRender::LayerGeometryType geometryType, const HeadlessRender::CRS &crs, const py::tuple &attrTypes, const py::tuple &features ) {
+      []( HeadlessRender::LayerGeometryType geometryType, const HeadlessRender::CRS &crs, const nb::tuple &attrTypes, const nb::tuple &features ) {
         QVector<QPair<QString, HeadlessRender::LayerAttributeType>> attributeTypes;
         QVector<HeadlessRender::Layer::FeatureData> featureData;
 
         for ( const auto &it : attrTypes )
         {
-          const py::tuple &attr = it.cast<py::tuple>();
+          const auto attr = nb::cast<nb::tuple>( it );
           attributeTypes.append(
-            qMakePair( QString::fromStdString( attr[0].cast<std::string>() ), attr[1].cast<HeadlessRender::LayerAttributeType>() )
+            qMakePair( QString::fromStdString( nb::cast<std::string>( attr[0] ) ), nb::cast<HeadlessRender::LayerAttributeType>( attr[1], false ) )
           );
         }
 
@@ -128,14 +227,14 @@ PYBIND11_MODULE( _qgis_headless, m )
         {
           HeadlessRender::Layer::FeatureData feature;
 
-          const py::tuple &feat = it.cast<py::tuple>();
+          const auto feat = nb::cast<nb::tuple>( it );
 
-          feature.id = feat[0].cast<qint64>();
-          feature.wkb = feat[1].cast<std::string>();
+          feature.id = nb::cast<qint64>( feat[0] );
+          feature.wkb = nb::cast<std::string>( feat[1] );
 
 
           int idx = 0;
-          for ( const auto &attr : feat[2] )
+          for ( const auto &attr : nb::borrow<nb::object>( feat[2] ) )
           {
             HeadlessRender::LayerAttributeType attrType = attributeTypes[idx++].second;
 
@@ -150,42 +249,42 @@ PYBIND11_MODULE( _qgis_headless, m )
             switch ( attrType )
             {
               case HeadlessRender::LayerAttributeType::Integer:
-                feature.attributes.append( attr.cast<int>() );
+                feature.attributes.append( nb::cast<int>( attr ) );
                 break;
               case HeadlessRender::LayerAttributeType::Real:
-                feature.attributes.append( attr.cast<double>() );
+                feature.attributes.append( nb::cast<double>( attr ) );
                 break;
               case HeadlessRender::LayerAttributeType::String:
-                feature.attributes.append( QString::fromStdString( attr.cast<std::string>() ) );
+                feature.attributes.append( QString::fromStdString( nb::cast<std::string>( attr ) ) );
                 break;
               case HeadlessRender::LayerAttributeType::Date:
               {
-                const py::tuple &params = attr.cast<py::tuple>();
-                int y = params[0].cast<int>();
-                int m = params[1].cast<int>();
-                int d = params[2].cast<int>();
+                const auto params = nb::cast<nb::tuple>( attr );
+                int y = nb::cast<int>( params[0] );
+                int m = nb::cast<int>( params[1] );
+                int d = nb::cast<int>( params[2] );
                 feature.attributes.append( QDate( y, m, d ) );
                 break;
               }
               case HeadlessRender::LayerAttributeType::Time:
               {
-                const py::tuple &params = attr.cast<py::tuple>();
-                int h = params[0].cast<int>();
-                int m = params[1].cast<int>();
-                int s = params[2].cast<int>();
+                const auto params = nb::cast<nb::tuple>( attr );
+                int h = nb::cast<int>( params[0] );
+                int m = nb::cast<int>( params[1] );
+                int s = nb::cast<int>( params[2] );
                 feature.attributes.append( QTime( h, m, s ) );
                 break;
               }
               case HeadlessRender::LayerAttributeType::DateTime:
               {
-                const py::tuple &params = attr.cast<py::tuple>();
+                const auto params = nb::cast<nb::tuple>( attr );
 
-                int year = params[0].cast<int>();
-                int month = params[1].cast<int>();
-                int day = params[2].cast<int>();
-                int hour = params[3].cast<int>();
-                int min = params[4].cast<int>();
-                int sec = params[5].cast<int>();
+                int year = nb::cast<int>( params[0] );
+                int month = nb::cast<int>( params[1] );
+                int day = nb::cast<int>( params[2] );
+                int hour = nb::cast<int>( params[3] );
+                int min = nb::cast<int>( params[4] );
+                int sec = nb::cast<int>( params[5] );
 
                 QDateTime datetime;
                 datetime.setDate( QDate( year, month, day ) );
@@ -195,14 +294,14 @@ PYBIND11_MODULE( _qgis_headless, m )
                 break;
               }
               case HeadlessRender::LayerAttributeType::Integer64:
-                feature.attributes.append( attr.cast<qint64>() );
+                feature.attributes.append( nb::cast<qint64>( attr ) );
                 break;
               case HeadlessRender::LayerAttributeType::Boolean:
-                feature.attributes.append( attr.cast<bool>() );
+                feature.attributes.append( nb::bool_( attr ).is( nb::bool_( true ) ) );
                 break;
               case HeadlessRender::LayerAttributeType::JSON:
               {
-                const QString jsonStr = QString::fromStdString( attr.cast<std::string>() );
+                const QString jsonStr = QString::fromStdString( nb::cast<std::string>( attr ) );
                 const QJsonDocument doc = QJsonDocument::fromJson( jsonStr.toUtf8() );
                 if ( doc.isObject() )
                   feature.attributes.append( doc.object().toVariantMap() );
@@ -221,44 +320,52 @@ PYBIND11_MODULE( _qgis_headless, m )
 
         return HeadlessRender::Layer::fromData( geometryType, crs, attributeTypes, featureData );
       },
-      py::arg( "geometry_type" ), py::arg( "crs" ), py::arg( "attribute_types" ),
-      py::arg( "features" )
+      nb::arg( "geometry_type" ).noconvert(), nb::arg( "crs" ), nb::arg( "attribute_types" ),
+      nb::arg( "features" )
     );
 
-  py::class_<HeadlessRender::Image, std::shared_ptr<HeadlessRender::Image>>( m, "Image" )
+  nb::class_<
+    HeadlessRender::
+      Image>( m, "Image", nb::is_weak_referenceable(), nb::type_slots( readOnlyBufferSlots<HeadlessRender::Image> ) )
     .def( "size", &HeadlessRender::Image::sizeWidthHeight )
-    .def( "to_bytes", []( std::shared_ptr<HeadlessRender::Image> img ) {
-      return py::memoryview::from_memory( img->data(), img->size() );
-    } );
+    .def( "to_bytes", &toBytes<HeadlessRender::Image> );
 
-  py::enum_<HeadlessRender::StyleFormat>( m, "StyleFormat" )
+  scopedEnum<HeadlessRender::StyleFormat>( m, "StyleFormat" )
     .value( "QML", HeadlessRender::StyleFormat::QML )
     .value( "SLD", HeadlessRender::StyleFormat::SLD );
-  m.attr( "SF_QML" ) = HeadlessRender::StyleFormat::QML;
-  m.attr( "SF_SLD" ) = HeadlessRender::StyleFormat::SLD;
+  m.attr( "SF_QML" ) = m.attr( "StyleFormat" ).attr( "QML" );
+  m.attr( "SF_SLD" ) = m.attr( "StyleFormat" ).attr( "SLD" );
 
-  py::class_<HeadlessRender::Style>( m, "Style" )
+  nb::class_<HeadlessRender::Style>( m, "Style" )
     .def_static(
-      "from_string", &HeadlessRender::Style::fromString, py::arg( "string" ),
-      py::arg( "svg_resolver" ) = nullptr,
-      py::arg( "layer_geometry_type" ) = HeadlessRender::LayerGeometryType::Unknown,
-      py::arg( "layer_type" ) = HeadlessRender::DataType::Unknown,
-      py::arg( "format" ) = HeadlessRender::StyleFormat::QML
-    )
-    .def_static(
-      "from_file",
+      "from_string",
       [](
-        const py::object &filePath, const HeadlessRender::SvgResolverCallback &svgResolverCallback,
+        const std::string &string, const SvgResolver &resolver,
         HeadlessRender::LayerGeometryType layerGeometryType, HeadlessRender::DataType layerType,
         HeadlessRender::StyleFormat format
       ) {
         return HeadlessRender::Style::
-          fromFile( py::str( filePath ), svgResolverCallback, layerGeometryType, layerType, format );
+          fromString( string, svgCallback( resolver ), layerGeometryType, layerType, format );
       },
-      py::arg( "file_path" ), py::arg( "svg_resolver" ) = nullptr,
-      py::arg( "layer_geometry_type" ) = HeadlessRender::LayerGeometryType::Unknown,
-      py::arg( "layer_type" ) = HeadlessRender::DataType::Unknown,
-      py::arg( "format" ) = HeadlessRender::StyleFormat::QML
+      nb::arg( "string" ), nb::arg( "svg_resolver" ) = nb::none(),
+      nb::arg( "layer_geometry_type" ).noconvert() = HeadlessRender::LayerGeometryType::Unknown,
+      nb::arg( "layer_type" ).noconvert() = HeadlessRender::DataType::Unknown,
+      nb::arg( "format" ).noconvert() = HeadlessRender::StyleFormat::QML
+    )
+    .def_static(
+      "from_file",
+      [](
+        nb::handle filePath, const SvgResolver &resolver,
+        HeadlessRender::LayerGeometryType layerGeometryType, HeadlessRender::DataType layerType,
+        HeadlessRender::StyleFormat format
+      ) {
+        return HeadlessRender::Style::
+          fromFile( nb::cast<std::string>( nb::str( filePath ) ), svgCallback( resolver ), layerGeometryType, layerType, format );
+      },
+      nb::arg( "file_path" ).none(), nb::arg( "svg_resolver" ) = nb::none(),
+      nb::arg( "layer_geometry_type" ).noconvert() = HeadlessRender::LayerGeometryType::Unknown,
+      nb::arg( "layer_type" ).noconvert() = HeadlessRender::DataType::Unknown,
+      nb::arg( "format" ).noconvert() = HeadlessRender::StyleFormat::QML
     )
     .def(
       "used_attributes",
@@ -272,54 +379,57 @@ PYBIND11_MODULE( _qgis_headless, m )
     )
     .def(
       "scale_range",
-      []( const HeadlessRender::Style &style ) -> py::tuple {
+      []( const HeadlessRender::Style &style ) {
         const auto &result = style.scaleRange();
-        return py::
-          make_tuple( ( result[0] > 0 ) ? py::cast( result[0] ) : py::none(), ( result[1] > 0 ) ? py::cast( result[1] ) : py::none() );
+        auto scale = []( double value ) -> std::optional<double> {
+          return value > 0 ? std::optional<double>( value ) : std::nullopt;
+        };
+        return std::make_pair( scale( result[0] ), scale( result[1] ) );
       }
     )
     .def_static(
       "from_defaults",
       [](
-        const std::optional<py::tuple> &color,
+        const std::optional<nb::tuple> &color,
         HeadlessRender::LayerGeometryType layer_geometry_type, HeadlessRender::DataType layer_type,
         HeadlessRender::RandomColorGenerator::SeedType random_seed
       ) {
         QColor qcolor;
         if ( color.has_value() )
         {
-          const py::tuple &colorTuple = color.value();
-          int r = colorTuple[0].cast<int>();
-          int g = colorTuple[1].cast<int>();
-          int b = colorTuple[2].cast<int>();
-          int a = colorTuple[3].cast<int>();
+          const nb::tuple &colorTuple = color.value();
+          int r = nb::cast<int>( colorTuple[0] );
+          int g = nb::cast<int>( colorTuple[1] );
+          int b = nb::cast<int>( colorTuple[2] );
+          int a = nb::cast<int>( colorTuple[3] );
 
           qcolor = { r, g, b, a };
         }
         return HeadlessRender::Style::fromDefaults( qcolor, layer_geometry_type, layer_type, random_seed );
       },
-      py::arg( "color" ) = py::none(),
-      py::arg( "layer_geometry_type" ) = HeadlessRender::LayerGeometryType::Unknown,
-      py::arg( "layer_type" ) = HeadlessRender::DataType::Unknown, py::arg( "random_seed" ) = 0
+      nb::arg( "color" ) = nb::none(),
+      nb::arg( "layer_geometry_type" ).noconvert() = HeadlessRender::LayerGeometryType::Unknown,
+      nb::arg( "layer_type" ).noconvert() = HeadlessRender::DataType::Unknown,
+      nb::arg( "random_seed" ) = 0
     )
     .def(
       "to_string",
       []( const HeadlessRender::Style &style, const HeadlessRender::StyleFormat format ) {
         return style.exportToString( format ).toStdString();
       },
-      py::arg( "format" ) = HeadlessRender::StyleFormat::QML
+      nb::arg( "format" ).noconvert() = HeadlessRender::StyleFormat::QML
     );
 
-  py::class_<HeadlessRender::LegendSymbol>( m, "LegendSymbol" )
+  nb::class_<HeadlessRender::LegendSymbol>( m, "LegendSymbol" )
     .def( "icon", &HeadlessRender::LegendSymbol::icon )
     .def(
       "title",
-      []( const HeadlessRender::LegendSymbol &legendSymbol ) -> std::optional<py::str> {
+      []( const HeadlessRender::LegendSymbol &legendSymbol ) -> std::optional<std::string> {
         const QString title = legendSymbol.title();
         if ( !legendSymbol.hasTitle() || !legendSymbol.hasCategory() && title.isEmpty() )
-          return std::optional<py::str>();
+          return std::nullopt;
         else
-          return py::cast( title.toStdString() );
+          return title.toStdString();
       }
     )
     .def( "index", &HeadlessRender::LegendSymbol::index )
@@ -342,34 +452,34 @@ PYBIND11_MODULE( _qgis_headless, m )
     .def( "parent", &HeadlessRender::LegendSymbol::parent )
     .def( "raster_band", &HeadlessRender::LegendSymbol::rasterBand );
 
-  py::class_<HeadlessRender::RawData, std::shared_ptr<HeadlessRender::RawData>>( m, "RawData" )
-    .def( py::init<>() )
+  nb::class_<
+    HeadlessRender::
+      RawData>( m, "RawData", nb::is_weak_referenceable(), nb::type_slots( readOnlyBufferSlots<HeadlessRender::RawData> ) )
+    .def( nb::init<>() )
     .def( "size", &HeadlessRender::RawData::size )
-    .def( "to_bytes", []( std::shared_ptr<HeadlessRender::RawData> bytes ) {
-      return py::memoryview::from_memory( bytes->data(), bytes->size() );
-    } );
+    .def( "to_bytes", &toBytes<HeadlessRender::RawData> );
 
-  py::class_<HeadlessRender::Project>( m, "Project" )
-    .def( py::init<>() )
+  nb::class_<HeadlessRender::Project>( m, "Project" )
+    .def( nb::init<>() )
     .def_static(
       "from_file",
-      []( const py::object &filename ) {
-        return HeadlessRender::Project::fromFile( py::str( filename ) );
+      []( nb::handle filename ) {
+        return HeadlessRender::Project::fromFile( nb::cast<std::string>( nb::str( filename ) ) );
       },
-      py::arg( "filename" )
+      nb::arg( "filename" ).none()
     );
 
-  py::class_<HeadlessRender::MapRequest>( m, "MapRequest" )
-    .def( py::init<>() )
-    .def( "set_dpi", &HeadlessRender::MapRequest::setDpi, py::arg( "dpi" ) )
-    .def( "set_crs", &HeadlessRender::MapRequest::setCrs, py::arg( "crs" ) )
-    .def( "add_layer", &HeadlessRender::MapRequest::addLayer, py::arg( "layer" ), py::arg( "style" ), py::arg( "label" ) = "" )
-    .def( "add_project", &HeadlessRender::MapRequest::addProject, py::arg( "project" ) )
+  nb::class_<HeadlessRender::MapRequest>( m, "MapRequest" )
+    .def( nb::init<>() )
+    .def( "set_dpi", &HeadlessRender::MapRequest::setDpi, nb::arg( "dpi" ) )
+    .def( "set_crs", &HeadlessRender::MapRequest::setCrs, nb::arg( "crs" ) )
+    .def( "add_layer", &HeadlessRender::MapRequest::addLayer, nb::arg( "layer" ), nb::arg( "style" ), nb::arg( "label" ) = "" )
+    .def( "add_project", &HeadlessRender::MapRequest::addProject, nb::arg( "project" ) )
     .def(
       "render_image",
       [](
         HeadlessRender::MapRequest &mapRequest, const HeadlessRender::Extent &extent,
-        const HeadlessRender::Size &size, const std::optional<py::tuple> &symbols
+        const HeadlessRender::Size &size, const std::optional<nb::tuple> &symbols
       ) {
         if ( !symbols.has_value() )
           return mapRequest.renderImage( extent, size );
@@ -377,22 +487,22 @@ PYBIND11_MODULE( _qgis_headless, m )
         HeadlessRender::RenderSymbols renderSymbols;
         for ( const auto &it : symbols.value() )
         {
-          const auto layerRenderSymbols = it.cast<py::tuple>();
+          const auto layerRenderSymbols = nb::cast<nb::tuple>( it );
           HeadlessRender::SymbolIndexVector symbolIndexVector;
-          for ( const auto &symbolIt : layerRenderSymbols[1].cast<py::tuple>() )
-            symbolIndexVector.push_back( symbolIt.cast<HeadlessRender::LegendSymbol::Index>() );
-          renderSymbols[layerRenderSymbols[0].cast<HeadlessRender::LayerIndex>()] = symbolIndexVector;
+          for ( const auto &symbolIt : nb::cast<nb::tuple>( layerRenderSymbols[1] ) )
+            symbolIndexVector.push_back( nb::cast<HeadlessRender::LegendSymbol::Index>( symbolIt ) );
+          renderSymbols[nb::cast<HeadlessRender::LayerIndex>( layerRenderSymbols[0] )] = symbolIndexVector;
         }
         return mapRequest.renderImage( extent, size, renderSymbols );
       },
-      py::arg( "extent" ), py::arg( "size" ), py::kw_only(), py::arg( "symbols" ) = py::none()
+      nb::arg( "extent" ), nb::arg( "size" ), nb::kw_only(), nb::arg( "symbols" ) = nb::none()
     )
-    .def( "render_legend", &HeadlessRender::MapRequest::renderLegend, py::arg( "size" ) = HeadlessRender::Size() )
-    .def( "export_pdf", &HeadlessRender::MapRequest::exportPdf, py::arg( "filepath" ), py::arg( "extent" ), py::arg( "size" ) )
+    .def( "render_legend", &HeadlessRender::MapRequest::renderLegend, nb::arg( "size" ) = HeadlessRender::Size() )
+    .def( "export_pdf", &HeadlessRender::MapRequest::exportPdf, nb::arg( "filepath" ), nb::arg( "extent" ), nb::arg( "size" ) )
     .def(
-      "legend_symbols", &HeadlessRender::MapRequest::legendSymbols, py::arg( "index" ),
-      py::arg( "size" ) = HeadlessRender::Size(),
-      py::arg( "count" ) = HeadlessRender::DefaultRasterRenderSymbolCount
+      "legend_symbols", &HeadlessRender::MapRequest::legendSymbols, nb::arg( "index" ),
+      nb::arg( "size" ) = HeadlessRender::Size(),
+      nb::arg( "count" ) = HeadlessRender::DefaultRasterRenderSymbolCount
     );
 
   m.def(
@@ -404,12 +514,12 @@ PYBIND11_MODULE( _qgis_headless, m )
         v.push_back( const_cast<char *>( s.c_str() ) );
       return HeadlessRender::init( v.size(), v.data() );
     },
-    "Library initialization", py::arg( "args" )
+    "Library initialization", nb::arg( "args" )
   );
 
   m.def( "deinit", &HeadlessRender::deinit, "Library deinitialization" );
 
-  m.def( "set_svg_paths", &HeadlessRender::setSvgPaths, "Set SVG search paths", py::arg( "paths" ) );
+  m.def( "set_svg_paths", &HeadlessRender::setSvgPaths, "Set SVG search paths", nb::arg( "paths" ) );
 
   m.def( "get_svg_paths", &HeadlessRender::getSvgPaths, "Get SVG search paths" );
 
@@ -419,5 +529,8 @@ PYBIND11_MODULE( _qgis_headless, m )
 
   m.def( "get_qgis_version_int", &HeadlessRender::getQGISVersionInt, "Get QGIS library version (number)" );
 
-  m.def( "set_logging_level", &HeadlessRender::setLoggingLevel, "Set logging level", py::arg( "level" ) );
+  m.def(
+    "set_logging_level", &HeadlessRender::setLoggingLevel, "Set logging level",
+    nb::arg( "level" ).noconvert()
+  );
 }

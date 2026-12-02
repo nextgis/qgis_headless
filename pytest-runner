@@ -1,4 +1,10 @@
 #!/bin/sh
-. env/bin/activate
+set -e
+src_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$src_dir/env/bin/activate"
+test_dir=$(mktemp -d)
+trap 'rm -rf "$test_dir"' EXIT
+cp -R "$src_dir/qgis_headless/test" "$test_dir/test"
+cd "$test_dir"
 python3 -c "import qgis_headless as qh; print('Running tests on ' + qh.get_qgis_version() + '...')"
-python3 -m pytest --benchmark-columns=mean,stddev,ops qgis_headless/test --junitxml=/mnt/rspec.xml -s
+python3 -m pytest --benchmark-columns=mean,stddev,ops test --junitxml=/mnt/rspec.xml -s

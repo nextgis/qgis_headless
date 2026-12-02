@@ -6,7 +6,6 @@ from xml.sax.saxutils import quoteattr
 import pytest
 
 from qgis_headless import CRS, InvalidLayerSource, Layer
-from qgis_headless.test.known_issues import Issues
 from qgis_headless.util import (
     EXTENT_ONE,
     WKB_LINESTRING,
@@ -17,6 +16,8 @@ from qgis_headless.util import (
     image_stat,
     render_vector,
 )
+
+from .known_issues import Issues
 
 
 @pytest.mark.parametrize(

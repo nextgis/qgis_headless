@@ -19,5 +19,5 @@
 ###############################################################################
 
 add_subdirectory(app)
-add_subdirectory(bindings)
 add_subdirectory(lib)
+add_subdirectory(bindings)

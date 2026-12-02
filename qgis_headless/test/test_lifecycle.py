@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+from pathlib import Path
 from textwrap import dedent
 
 import pytest
@@ -71,6 +72,7 @@ def test_resources_outlive_deinit(resource, release, tmp_path):
         QGIS_AUTH_DB_DIR_PATH=str(tmp_path / "auth"),
         QGIS_CONTINUOUS_INTEGRATION_RUN="true",
         DBUS_SESSION_BUS_ADDRESS=f"unix:path={tmp_path / 'no-session-bus'}",
+        TEST_DATA=str(Path(__file__).with_name("data")),
         RESOURCE=resource,
         RELEASE=release,
     )
@@ -85,7 +87,7 @@ def test_resources_outlive_deinit(resource, release, tmp_path):
                 import qgis_headless as qh
                 from qgis_headless.util import EXTENT_ONE, render_vector
 
-                data = Path(qh.__file__).parent / "test/data"
+                data = Path(os.environ["TEST_DATA"])
                 qh.init([])
 
                 def create():

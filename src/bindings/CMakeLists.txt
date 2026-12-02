@@ -20,84 +20,59 @@
 
 set(PY_LIB_NAME _${PROJECT_NAME})
 
-set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/pybind11/cmake ${CMAKE_MODULE_PATH})
-
-add_subdirectory(pybind11)
-pybind11_add_module(${PY_LIB_NAME}
-  ${CMAKE_CURRENT_SOURCE_DIR}/pylib.cpp
-  ${LIB_SOURCES}
+find_package(Python 3.12 REQUIRED COMPONENTS Interpreter Development.Module)
+# Let direct CMake builds find a pip-installed nanobind in the selected Python.
+execute_process(
+  COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+  OUTPUT_VARIABLE NANOBIND_CMAKE_DIR
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  ERROR_QUIET
 )
+find_package(nanobind 3.1...<4 CONFIG REQUIRED HINTS "${NANOBIND_CMAKE_DIR}")
 
-target_include_directories(${PY_LIB_NAME} PRIVATE
-  ${CMAKE_SOURCE_DIR}/src/lib
-  ${PYTHON_INCLUDE_DIRS}
-  ${QGIS_CORE_INCLUDE_DIRS}
-  ${CMAKE_CURRENT_SOURCE_DIR}/pybind11/include
-)
+nanobind_add_module(${PY_LIB_NAME} pylib.cpp)
+target_include_directories(${PY_LIB_NAME} PRIVATE ${QGIS_CORE_INCLUDE_DIRS})
+target_link_libraries(${PY_LIB_NAME} PRIVATE ${LIB_NAME})
 
-target_link_libraries(${PY_LIB_NAME} PRIVATE
-  Qt5::Core
-  Qt5::Xml
-  Qt5::Gui
-  Qt5::Widgets
-  Qt5::Network
-#   ${PYTHON_LIBRARY}
-  ${LIB_NAME}
-)
-if(DEFINED CMAKE_LIBRARY_OUTPUT_DIRECTORY AND UNIX AND NOT OSX_FRAMEWORK)
-  add_custom_target(create_symlink
-    ALL ${CMAKE_COMMAND} -E create_symlink "$<TARGET_FILE_NAME:${PY_LIB_NAME}>" "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/_qgis_headless${CMAKE_SHARED_LIBRARY_SUFFIX}"
-    DEPENDS ${PY_LIB_NAME}
-  )
-  install(FILES "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/_qgis_headless${CMAKE_SHARED_LIBRARY_SUFFIX}" DESTINATION ${PYTHON_SITE_PACKAGES}/qgis_headless COMPONENT python)
-endif()
-
-file(READ ${CMAKE_SOURCE_DIR}/qgis_headless/__init__.py INPUT_TEXT)
-string(REPLACE "from _qgis_headless" "from ._qgis_headless" INPUT_TEXT "${INPUT_TEXT}")
-file(WRITE ${CMAKE_BINARY_DIR}/__init__.py "${INPUT_TEXT}")
-
-# Generate or copy stub
-
-# Always use the stub from the source directory for installation
-set(PYI_SOURCE_FILE "${CMAKE_SOURCE_DIR}/_qgis_headless.pyi")
-set(PYI_OUTPUT_FILE "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/_qgis_headless.pyi")
-
-find_program(PYBIND11_STUBGEN_EXEC pybind11-stubgen)
-if(PYBIND11_STUBGEN_EXEC)
-  add_custom_command(
-    TARGET ${PY_LIB_NAME}
-    POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E env
-      PYTHONPATH=$<TARGET_FILE_DIR:${PY_LIB_NAME}>
-      ${PYBIND11_STUBGEN_EXEC} _qgis_headless --output-dir ${CMAKE_SOURCE_DIR}
-      --enum-class-locations LayerType:_qgis_headless
-      --enum-class-locations GeometryType:_qgis_headless.Layer
-      # --enum-class-locations StyleFormat:_qgis_headless
-    WORKING_DIRECTORY ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
-    COMMENT "Generating .pyi stub with pybind11-stubgen into source directory"
-  )
-else()
-  message(WARNING "pybind11-stubgen not found, using pre-generated stub from source directory.")
-endif()
-
-add_custom_command(
-  TARGET ${PY_LIB_NAME}
-  POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${PYI_SOURCE_FILE}" "${PYI_OUTPUT_FILE}"
-  COMMENT "Copying .pyi stub next to .so for installation"
+set(PYI_FILE "${CMAKE_CURRENT_BINARY_DIR}/${PY_LIB_NAME}.pyi")
+set(TYPING_MARKER "${CMAKE_CURRENT_BINARY_DIR}/py.typed")
+nanobind_add_stub(${PY_LIB_NAME}_stub
+  MODULE ${PY_LIB_NAME}
+  OUTPUT "${PYI_FILE}"
+  MARKER_FILE "${TYPING_MARKER}"
+  PYTHON_PATH "$<TARGET_FILE_DIR:${PY_LIB_NAME}>"
+  DEPENDS ${PY_LIB_NAME}
 )
 
 if(NOT SKIP_INSTALL_LIBRARIES AND NOT SKIP_INSTALL_ALL)
+  if(SKBUILD)
+    # The wheel's staging directory is already the site-packages root.
+    set(PYTHON_PACKAGE_DIR "${PROJECT_NAME}")
+  else()
+    if(NOT PYTHON_SITE_PACKAGES)
+      execute_process(
+        COMMAND "${Python_EXECUTABLE}" -c
+          "import os, sysconfig; print(os.path.relpath(sysconfig.get_path('platlib'), sysconfig.get_path('data')))"
+        OUTPUT_VARIABLE PYTHON_SITE_PACKAGES
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        COMMAND_ERROR_IS_FATAL ANY
+      )
+    endif()
+    set(PYTHON_PACKAGE_DIR "${PYTHON_SITE_PACKAGES}/${PROJECT_NAME}")
+  endif()
+
   install(TARGETS ${PY_LIB_NAME}
-    LIBRARY DESTINATION ${PYTHON_SITE_PACKAGES}/qgis_headless
+    LIBRARY DESTINATION "${PYTHON_PACKAGE_DIR}" COMPONENT python
+    RUNTIME DESTINATION "${PYTHON_PACKAGE_DIR}" COMPONENT python
   )
-  set(PY_FILES
-    ${CMAKE_BINARY_DIR}/__init__.py
-    ${CMAKE_SOURCE_DIR}/qgis_headless/script.py
-    ${CMAKE_SOURCE_DIR}/qgis_headless/util.py
-  )
-  install(FILES ${PY_FILES} DESTINATION ${PYTHON_SITE_PACKAGES}/qgis_headless COMPONENT python)
-  install(FILES ${CMAKE_SOURCE_DIR}/qgis_headless/_qgis_headless.py.tmplt DESTINATION ${PYTHON_SITE_PACKAGES}/qgis_headless COMPONENT python RENAME _qgis_headless.py)
-  install(FILES "${PYI_SOURCE_FILE}" DESTINATION ${PYTHON_SITE_PACKAGES}/qgis_headless COMPONENT python)
+  install(FILES "${PYI_FILE}" "${TYPING_MARKER}"
+    DESTINATION "${PYTHON_PACKAGE_DIR}" COMPONENT python)
+  if(NOT SKBUILD)
+    install(FILES
+      "${PROJECT_SOURCE_DIR}/qgis_headless/__init__.py"
+      "${PROJECT_SOURCE_DIR}/qgis_headless/script.py"
+      "${PROJECT_SOURCE_DIR}/qgis_headless/util.py"
+      DESTINATION "${PYTHON_PACKAGE_DIR}" COMPONENT python
+    )
+  endif()
 endif()

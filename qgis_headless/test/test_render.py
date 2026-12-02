@@ -2,7 +2,10 @@ import os
 import os.path
 import time
 from binascii import a2b_hex
+from functools import partial
+from http.server import HTTPServer, SimpleHTTPRequestHandler
 from itertools import product
+from multiprocessing import get_context
 from tempfile import NamedTemporaryFile
 
 import pytest
@@ -226,11 +229,41 @@ def test_svg_resolver(shared_datadir, reset_svg_paths):
     assert image_stat(img).blue.max == 255, "Blue marker is missing"
 
 
-def test_marker_url(save_img, shared_datadir, reset_svg_paths, capfd):
+def _serve_svg(directory, ready):
+    class QuietHandler(SimpleHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=directory)) as server:
+        ready.send(server.server_port)
+        ready.close()
+        server.serve_forever()
+
+
+@pytest.mark.timeout(15)
+def test_marker_url(save_img, shared_datadir, reset_svg_paths, capfd, tmp_path):
     data = shared_datadir / "zero/data.geojson"
     style = (shared_datadir / "zero/marker-url.qml").read_text()
+    (tmp_path / "marker.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">'
+        '<rect width="32" height="32" fill="red"/></svg>'
+    )
 
-    img = save_img(render_vector(data, style, EXTENT_ONE, 256))
+    # QGIS fetches the SVG synchronously while the Python caller holds the GIL.
+    context = get_context("spawn")
+    ready, sender = context.Pipe(duplex=False)
+    with ready, sender:
+        server = context.Process(target=_serve_svg, args=(tmp_path, sender))
+        server.start()
+        try:
+            sender.close()
+            assert ready.poll(5), "SVG server did not start"
+            url = f"http://127.0.0.1:{ready.recv()}/marker.svg"
+            style = style.replace("http://example.invalid/marker.svg", url)
+            img = save_img(render_vector(data, style, EXTENT_ONE, 256))
+        finally:
+            server.terminate()
+            server.join()
 
     assert capfd.readouterr().out.strip() == "", "QGIS stdout output was captured"
     assert capfd.readouterr().err.strip() == "", "QGIS stderr output was captured"

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-import _qgis_headless
+import qgis_headless
 
 
 def pytest_addoption(parser):
@@ -16,16 +16,16 @@ def pytest_addoption(parser):
 
 @pytest.fixture(scope="session", autouse=True)
 def setup():
-    _qgis_headless.init([])
+    qgis_headless.init([])
 
     yield
 
-    _qgis_headless.deinit()
+    qgis_headless.deinit()
 
 
 @pytest.fixture()
 def reset_svg_paths():
-    _qgis_headless.set_svg_paths([])
+    qgis_headless.set_svg_paths([])
 
 
 @pytest.fixture()
